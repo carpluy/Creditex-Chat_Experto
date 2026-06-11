@@ -1,8 +1,5 @@
 streamlit
-plotly
-scikit-learn
 pandas
-numpy
 openpyxl
 chromadb
 anthropic
