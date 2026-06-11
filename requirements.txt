@@ -6,4 +6,3 @@ numpy
 openpyxl
 chromadb
 anthropic
-random
