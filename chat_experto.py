@@ -1,5 +1,7 @@
 import pandas as pd
-import chromadb
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
 import anthropic
 import streamlit as st
 
@@ -10,7 +12,6 @@ import streamlit as st
 def cargar_base_conocimiento():
     df = pd.read_excel("historial_creditex.xlsx")
 
-    # Convertir cada fila en un texto descriptivo
     def fila_a_texto(r):
         return (
             f"Pedido {r.pedido_id} | Cliente: {r.cliente} | Tela: {r.tipo_tela} | "
@@ -25,35 +26,27 @@ def cargar_base_conocimiento():
 
     textos = df.apply(fila_a_texto, axis=1).tolist()
 
-    # Crear base de datos vectorial en memoria
-    client_db = chromadb.Client()
-    
-    # Eliminar colección si ya existe
-    try:
-        client_db.delete_collection("creditex")
-    except:
-        pass
-    
-    collection = client_db.create_collection("creditex")
-    collection.add(
-        documents=textos,
-        ids=[str(i) for i in range(len(textos))]
-    )
+    # Vectorizar con TF-IDF (sin dependencias externas problemáticas)
+    vectorizer = TfidfVectorizer()
+    matriz = vectorizer.fit_transform(textos)
 
-    return collection, df
+    return textos, matriz, vectorizer, df
+
+
+def buscar_similares(pregunta, textos, matriz, vectorizer, top_n=6):
+    vec_pregunta = vectorizer.transform([pregunta])
+    similitudes = cosine_similarity(vec_pregunta, matriz).flatten()
+    indices = np.argsort(similitudes)[::-1][:top_n]
+    return [textos[i] for i in indices]
+
 
 # ─────────────────────────────────────────
 # 2. FUNCIÓN PRINCIPAL DEL CHAT
 # ─────────────────────────────────────────
-def consultar_experto(pregunta, collection):
-    # Buscar los 6 registros más similares a la pregunta
-    resultados = collection.query(
-        query_texts=[pregunta],
-        n_results=6
-    )
-    contexto = "\n\n".join(resultados["documents"][0])
+def consultar_experto(pregunta, textos, matriz, vectorizer):
+    resultados = buscar_similares(pregunta, textos, matriz, vectorizer)
+    contexto = "\n\n".join(resultados)
 
-    # Llamar a Claude con el contexto recuperado
     cliente = anthropic.Anthropic()
     respuesta = cliente.messages.create(
         model="claude-sonnet-4-20250514",
@@ -68,7 +61,7 @@ Cuando te pregunten sobre un pedido o situación:
 3. Da una recomendación concreta y técnica
 4. Si el cliente es de Colombia o Europa, alerta sobre su alta sensibilidad al revirado
 
-Responde siempre en español, de forma concisa y técnica. 
+Responde siempre en español, de forma concisa y técnica.
 Si no hay historial relevante, indícalo claramente.""",
         messages=[{
             "role": "user",
@@ -76,6 +69,7 @@ Si no hay historial relevante, indícalo claramente.""",
         }]
     )
     return respuesta.content[0].text
+
 
 # ─────────────────────────────────────────
 # 3. INTERFAZ STREAMLIT
@@ -91,15 +85,15 @@ st.caption("Sistema inteligente basado en historial de pedidos y experiencia acu
 
 # Cargar datos
 with st.spinner("Cargando base de conocimiento..."):
-    collection, df = cargar_base_conocimiento()
+    textos, matriz, vectorizer, df = cargar_base_conocimiento()
 
-# Panel lateral con estadísticas
+# Panel lateral
 with st.sidebar:
     st.header("📊 Base de Conocimiento")
     st.metric("Pedidos indexados", len(df))
     st.metric("Clientes", df["cliente"].nunique())
     st.metric("Tipos de tela", df["tipo_tela"].nunique())
-    
+
     st.divider()
     st.subheader("💡 Preguntas de ejemplo")
     ejemplos = [
@@ -117,26 +111,23 @@ with st.sidebar:
 if "mensajes" not in st.session_state:
     st.session_state.mensajes = []
 
-# Mostrar historial
 for msg in st.session_state.mensajes:
     with st.chat_message(msg["rol"]):
         st.write(msg["contenido"])
 
-# Input del usuario
+# Input
 pregunta_default = st.session_state.pop("pregunta_ejemplo", "")
 pregunta = st.chat_input("Consulta sobre un pedido o falla...")
 
 if pregunta or pregunta_default:
     consulta = pregunta or pregunta_default
 
-    # Mostrar pregunta del usuario
     with st.chat_message("user"):
         st.write(consulta)
     st.session_state.mensajes.append({"rol": "user", "contenido": consulta})
 
-    # Generar y mostrar respuesta
     with st.chat_message("assistant"):
         with st.spinner("Consultando historial y analizando..."):
-            respuesta = consultar_experto(consulta, collection)
+            respuesta = consultar_experto(consulta, textos, matriz, vectorizer)
         st.write(respuesta)
     st.session_state.mensajes.append({"rol": "assistant", "contenido": respuesta})
